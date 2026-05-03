@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <title>生育チェック 巡回帳票作成</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Vue 3 -->
+  <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+  <!-- Google Fonts -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; }
+    .row-1week { background-color: #fef08a !important; } /* 薄い黄色 */
+    .row-2weeks { background-color: #bbf7d0 !important; } /* 薄い緑 */
+    .row-other { background-color: #ffffff; }
+    table th { cursor: pointer; }
+    table th:hover { background-color: #e5e7eb; }
+    /* Loading Spinner */
+    .loader {
+      border: 4px solid #f3f3f3; border-top: 4px solid #3b82f6;
+      border-radius: 50%; width: 24px; height: 24px; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+  <div id="app" class="max-w-7xl mx-auto px-4 py-8">
+    <h1 class="text-3xl font-bold text-gray-800 mb-8">🌱 巡回チェック用 帳票自動作成システム</h1>
+    
+    <!-- 操作パネル -->
+    <div class="bg-white rounded-xl shadow-md p-6 mb-8 border border-gray-100">
+      <div class="flex justify-between items-center mb-6">
+        <h2 class="text-xl font-semibold text-gray-700">設定パネル</h2>
+        <button @click="updateDb" :disabled="isUpdatingDb" class="bg-blue-600 hover:bg-blue-700 text-white font-medium py-2 px-4 rounded shadow transition-colors flex items-center">
+          <div v-if="isUpdatingDb" class="loader mr-2"></div>
+          {{ isUpdatingDb ? 'DB更新中...' : '🔄 最新のExcelからDBを更新' }}
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-6">
+        <!-- 期間設定 -->
+        <div class="col-span-2">
+          <label class="block text-sm font-medium text-gray-700 mb-1">出力対象期間（収穫予定日）</label>
+          <div class="flex items-center space-x-2">
+            <input type="date" v-model="startDate" class="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border">
+            <span class="text-gray-500">〜</span>
+            <input type="date" v-model="endDate" class="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border">
+          </div>
+        </div>
+        
+        <!-- ロス率 -->
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1">ロス率 (%)</label>
+          <input type="number" v-model.number="lossRate" min="0" max="100" class="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border">
+        </div>
+        
+        <!-- ケース株数 -->
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1">1ケースあたりの株数</label>
+          <input type="number" v-model.number="casePlants" min="1" class="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border">
+        </div>
+        
+        <!-- バッファー日数 -->
+        <div>
+          <label class="block text-sm font-medium text-gray-700 mb-1">バッファー日数 (±日)</label>
+          <input type="number" v-model.number="bufferDays" min="0" class="block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500 sm:text-sm p-2 border">
+        </div>
+      </div>
+
+      <div class="mt-6 flex justify-end">
+        <button @click="loadPreview" :disabled="isLoading" class="bg-indigo-600 hover:bg-indigo-700 text-white font-medium py-2 px-6 rounded shadow transition-colors flex items-center">
+          <div v-if="isLoading" class="loader mr-2"></div>
+          {{ isLoading ? 'データ抽出中...' : '🔍 この条件でプレビュー抽出' }}
+        </button>
+      </div>
+    </div>
+
+    <!-- プレビュー領域 -->
+    <div v-if="previewData.length > 0" class="bg-white rounded-xl shadow-md border border-gray-100 overflow-hidden">
+      <div class="px-6 py-4 border-b border-gray-200 bg-gray-50 flex justify-between items-center">
+        <div>
+          <h3 class="text-lg font-semibold text-gray-700">プレビュー結果 ({{ filteredData.length }}件)</h3>
+          <p class="text-sm text-gray-500 mt-1">
+            <span class="inline-block w-3 h-3 bg-green-200 rounded-full mr-1"></span>2週間前対象 (14日前±{{ bufferDays }}日) 
+            <span class="inline-block w-3 h-3 bg-yellow-200 rounded-full ml-3 mr-1"></span>1週間前対象 (7日前±{{ bufferDays }}日)
+          </p>
+        </div>
+        <div class="flex space-x-3">
+          <button @click="downloadCSV" class="bg-gray-600 hover:bg-gray-700 text-white font-medium py-2 px-4 rounded shadow transition-colors flex items-center">
+            ⬇️ CSVでダウンロード
+          </button>
+          <button @click="outputToSheet" :disabled="isOutputting" class="bg-green-600 hover:bg-green-700 text-white font-medium py-2 px-4 rounded shadow transition-colors flex items-center">
+            <div v-if="isOutputting" class="loader mr-2"></div>
+            {{ isOutputting ? '出力中...' : '📄 スプレッドシートに出力' }}
+          </button>
+        </div>
+      </div>
+      
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-gray-200 text-sm">
+          <thead class="bg-gray-100 text-gray-600">
+            <tr>
+              <th @click="sortBy('region')" class="px-4 py-3 text-left font-medium select-none">地域名 <span v-show="sortKey === 'region'">{{ sortAsc ? '↑' : '↓' }}</span></th>
+              <th class="px-4 py-3 text-left font-medium">圃場名</th>
+              <th class="px-4 py-3 text-left font-medium">圃場面積</th>
+              <th class="px-4 py-3 text-left font-medium">品目名</th>
+              <th class="px-4 py-3 text-left font-medium">品種名</th>
+              <th class="px-4 py-3 text-left font-medium">備考欄</th>
+              <th class="px-4 py-3 text-left font-medium">播種日</th>
+              <th class="px-4 py-3 text-left font-medium">定植日</th>
+              <th class="px-4 py-3 text-right font-medium">定植数量</th>
+              <th class="px-4 py-3 text-right font-medium">生育日数</th>
+              <th @click="sortBy('expectedHarvestDateValue')" class="px-4 py-3 text-left font-medium select-none">収穫予定日 <span v-show="sortKey === 'expectedHarvestDateValue'">{{ sortAsc ? '↑' : '↓' }}</span></th>
+              <th class="px-4 py-3 text-right font-medium">収穫量(ｹｰｽ)</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-gray-200 bg-white">
+            <tr v-for="(row, index) in filteredData" :key="index" 
+                :class="{ 'row-1week': row.timingClass === '1week', 'row-2weeks': row.timingClass === '2weeks', 'row-other': row.timingClass === 'other' }">
+              <td class="px-4 py-3 whitespace-nowrap">{{ row.region }}</td>
+              <td class="px-4 py-3 whitespace-nowrap">{{ row.fieldName }}</td>
+              <td class="px-4 py-3 whitespace-nowrap">{{ row.area }}</td>
+              <td class="px-4 py-3 whitespace-nowrap">{{ row.crop }}</td>
+              <td class="px-4 py-3 whitespace-nowrap">{{ row.variety }}</td>
+              <td class="px-4 py-3">{{ row.remarks }}</td>
+              <td class="px-4 py-3 whitespace-nowrap">{{ row.sowDateStr }}</td>
+              <td class="px-4 py-3 whitespace-nowrap">{{ row.plantDateStr }}</td>
+              <td class="px-4 py-3 whitespace-nowrap text-right">{{ row.plantAmount }}</td>
+              <td class="px-4 py-3 whitespace-nowrap text-right">{{ row.growthDays }}</td>
+              <td class="px-4 py-3 whitespace-nowrap font-medium">{{ row.expectedHarvestStr }}</td>
+              <td class="px-4 py-3 whitespace-nowrap text-right font-semibold text-blue-600">{{ row.expectedAmount }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="filteredData.length === 0" class="p-8 text-center text-gray-500">
+        指定された期間に該当するデータがありません。
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const { createApp } = Vue
+
+    createApp({
+      data() {
+        const today = new Date();
+        const nextMonth = new Date();
+        nextMonth.setDate(today.getDate() + 30);
+
+        return {
+          startDate: today.toISOString().split('T')[0],
+          endDate: nextMonth.toISOString().split('T')[0],
+          lossRate: 10,
+          casePlants: 10,
+          bufferDays: 5,
+          previewData: [],
+          isUpdatingDb: false,
+          isLoading: false,
+          isOutputting: false,
+          sortKey: 'expectedHarvestDateValue',
+          sortAsc: true
+        }
+      },
+      computed: {
+        filteredData() {
+          let data = this.previewData;
+          
+          // 期間フィルタリング
+          if (this.startDate && this.endDate) {
+            const start = new Date(this.startDate).getTime();
+            const end = new Date(this.endDate).getTime();
+            data = data.filter(row => {
+               const expected = row.expectedHarvestDateValue;
+               return expected >= start && expected <= end;
+            });
+          }
+
+          // ソート
+          data.sort((a, b) => {
+            let valA = a[this.sortKey];
+            let valB = b[this.sortKey];
+            
+            if (valA === valB) return 0;
+            if (valA === "" || valA === null) return 1;
+            if (valB === "" || valB === null) return -1;
+            
+            if (this.sortAsc) {
+              return valA < valB ? -1 : 1;
+            } else {
+              return valA > valB ? -1 : 1;
+            }
+          });
+
+          return data;
+        }
+      },
+      methods: {
+        sortBy(key) {
+          if (this.sortKey === key) {
+            this.sortAsc = !this.sortAsc;
+          } else {
+            this.sortKey = key;
+            this.sortAsc = true;
+          }
+        },
+        updateDb() {
+          this.isUpdatingDb = true;
+          google.script.run
+            .withSuccessHandler(res => {
+              this.isUpdatingDb = false;
+              if(res.success) {
+                alert(res.message);
+                this.loadPreview(); // DB更新後に自動でプレビュー読み込み
+              } else {
+                alert("エラー: " + res.message);
+              }
+            })
+            .withFailureHandler(err => {
+              this.isUpdatingDb = false;
+              alert("予期せぬエラーが発生しました: " + err.message);
+            })
+            .updateDatabase();
+        },
+        loadPreview() {
+          this.isLoading = true;
+          const params = {
+            lossRate: this.lossRate,
+            casePlants: this.casePlants,
+            bufferDays: this.bufferDays
+          };
+          google.script.run
+            .withSuccessHandler(res => {
+              this.isLoading = false;
+              if(res.success) {
+                this.previewData = res.data;
+              } else {
+                alert(res.message);
+              }
+            })
+            .withFailureHandler(err => {
+              this.isLoading = false;
+              alert("予期せぬエラーが発生しました: " + err.message);
+            })
+            .getPreviewData(params);
+        },
+        outputToSheet() {
+          if (this.filteredData.length === 0) {
+            alert("出力するデータがありません。");
+            return;
+          }
+          this.isOutputting = true;
+          google.script.run
+            .withSuccessHandler(res => {
+              this.isOutputting = false;
+              if(res.success) {
+                alert("帳票の出力が完了しました！Googleドライブをご確認ください。");
+                window.open(res.url, '_blank');
+              } else {
+                alert("エラーが発生しました。");
+              }
+            })
+            .withFailureHandler(err => {
+              this.isOutputting = false;
+              alert("予期せぬエラーが発生しました: " + err.message);
+            })
+            .outputToSheet(this.filteredData);
+        },
+        downloadCSV() {
+          if (this.filteredData.length === 0) {
+            alert("ダウンロードするデータがありません。");
+            return;
+          }
+          const headers = ["地域名", "圃場名", "圃場面積", "品目名", "品種名", "備考欄", "播種日", "定植日", "定植数量", "生育日数", "収穫予定日", "収穫量"];
+          let csvContent = headers.join(",") + "\n";
+          
+          this.filteredData.forEach(r => {
+            // カンマ等が含まれる場合の簡易エスケープ
+            const row = [
+              r.region, r.fieldName, r.area, r.crop, r.variety, r.remarks,
+              r.sowDateStr, r.plantDateStr, r.plantAmount, r.growthDays, r.expectedHarvestStr, r.expectedAmount
+            ].map(cell => {
+               if (cell === null || cell === undefined) return "";
+               const cellStr = String(cell);
+               return cellStr.includes(",") || cellStr.includes('"') || cellStr.includes('\n') 
+                 ? `"${cellStr.replace(/"/g, '""')}"` 
+                 : cellStr;
+            });
+            csvContent += row.join(",") + "\n";
+          });
+          
+          // UTF-8 with BOM (Excelで文字化けしないように)
+          const bom = new Uint8Array([0xEF, 0xBB, 0xBF]);
+          const blob = new Blob([bom, csvContent], { type: "text/csv;charset=utf-8;" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.setAttribute("download", "巡回チェック用帳票_" + new Date().toISOString().slice(0,10) + ".csv");
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
+        }
+      }
+    }).mount('#app')
+  </script>
+</body>
+</html>
